@@ -55,7 +55,7 @@ public class MapRowExpander implements BiFunction<Long, Map<String, Object>, Flu
                             .of(sheetIndex,
                                 rowIndex,
                                 index.intValue(),
-                                header.getType(),
+                                header.getType() == CellDataType.IMAGE ? CellDataType.STRING : header.getType(),
                                 header.getText(),
                                 index == getHeaders().size() - 1
                             );

@@ -4,6 +4,10 @@ import org.hswebframework.reactor.excel.ExcelOption;
 
 public interface PoiWriteOptions {
 
+    static ImageLayoutOption images(int width, int height, int gap) {
+        return new ImageLayoutOption(width, height, gap);
+    }
+
     static ExcelOption width(int columnIndex, int width) {
         return new ColumnWidthOption(columnIndex, width);
     }
