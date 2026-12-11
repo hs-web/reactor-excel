@@ -9,6 +9,7 @@ import org.apache.poi.xssf.streaming.SXSSFWorkbook;
 import org.hswebframework.reactor.excel.*;
 import org.hswebframework.reactor.excel.context.Context;
 import org.hswebframework.reactor.excel.poi.options.CellOption;
+import org.hswebframework.reactor.excel.poi.options.ImageLayoutOption;
 import org.hswebframework.reactor.excel.poi.options.RowOption;
 import org.hswebframework.reactor.excel.poi.options.SheetOption;
 import org.hswebframework.reactor.excel.poi.options.WorkbookOption;
@@ -27,6 +28,8 @@ import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.Date;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -106,15 +109,24 @@ public class PoiExcelWriter implements ExcelWriter {
     }
 
     private void handleWriteOption(Cell poiCell, WritableCell cell, Context context, Options... options) {
+        ImageLayoutOption imageOption = ImageLayoutOption.DEFAULT;
         for (Options opts : options) {
-            opts.handleOptions(CellOption.class, opt -> opt.cell(poiCell, cell, context));
+            for (CellOption option : opts.getOptions(CellOption.class)) {
+                if (option instanceof ImageLayoutOption) {
+                    imageOption = (ImageLayoutOption) option;
+                } else {
+                    option.cell(poiCell, cell, context);
+                }
+            }
         }
+        // Select one layout and draw after styles so global and cell options do not duplicate pictures.
+        imageOption.cell(poiCell, cell, context);
     }
 
-    private void writeCell(Workbook workbook,
-                           Context context,
-                           Options opts,
-                           WritableCell cell) {
+    private Row writeCell(Workbook workbook,
+                          Context context,
+                          Options opts,
+                          WritableCell cell) {
         Sheet sheet;
         Options cellOpts = cell.options();
         try {
@@ -135,6 +147,7 @@ public class PoiExcelWriter implements ExcelWriter {
         }
         wrapCell(poiCell, cell);
         handleWriteOption(poiCell, cell, context, opts, cellOpts);
+        return row;
     }
 
     static Comparator<WritableCell> comparator = Comparator
@@ -262,6 +275,8 @@ public class PoiExcelWriter implements ExcelWriter {
 
         private boolean closed;
 
+        private final Map<Integer, Map<Integer, Float>> imageRowHeights = new HashMap<>();
+
         private PoiWriteResource(Workbook workbook,
                                  OutputStream outputStream,
                                  Context context,
@@ -291,7 +306,17 @@ public class PoiExcelWriter implements ExcelWriter {
                 if (closed) {
                     throw new IllegalStateException("POI writer is closed");
                 }
-                PoiExcelWriter.this.writeCell(workbook, context, options, cell);
+                Row row = PoiExcelWriter.this.writeCell(workbook, context, options, cell);
+                Map<Integer, Float> rowHeights = imageRowHeights
+                    .computeIfAbsent(cell.getSheetIndex(), ignored -> new HashMap<>());
+                if (cell.getType() == CellDataType.IMAGE) {
+                    rowHeights.merge(row.getRowNum(), row.getHeightInPoints(), Math::max);
+                }
+                Float imageRowHeight = rowHeights.get(row.getRowNum());
+                if (imageRowHeight != null) {
+                    // Fixed cells and data rows may revisit this row after other rows were written.
+                    row.setHeightInPoints(Math.max(row.getHeightInPoints(), imageRowHeight));
+                }
             } finally {
                 lifecycleLock.unlock();
             }
@@ -343,7 +368,10 @@ public class PoiExcelWriter implements ExcelWriter {
     }
 
     protected void wrapCell(Cell poiCell, WritableCell cell) {
-
+        if (cell.getType() == CellDataType.IMAGE) {
+            poiCell.setBlank();
+            return;
+        }
         Object val = cell.value().orElse(null);
         if (val == null) {
             poiCell.setBlank();

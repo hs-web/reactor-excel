@@ -53,6 +53,77 @@ ReactorExcel
         .subscribe();
 ```
 
+`ExcelHeader.type` 描述数据行的类型。`writer(...)`、`xlsxWriter()` 和 `writeFor(...)` 生成的列标题统一使用 `CellDataType.STRING`，数据行仍使用声明的类型，避免布尔、公式等列的文本标题被当作数据转换。
+
+## 图片读写
+
+将数据列声明为 `CellDataType.IMAGE`，即可在 XLSX 中嵌入图片。单元格的读写值统一为 `ImageValue`，通过 `getImages()` 获取其中的 `List<ImageData>`；`ImageData` 描述一张图片的字节和 POI `PictureType` 枚举。单图和多图使用相同的值类型，多图按输入顺序横向排列。
+
+调用方先完成 URL 下载或 Base64 解码，再将每行的 `pictures` 字段填为 `ImageValue`：
+
+```java
+ExcelHeader pictures = new ExcelHeader("pictures", "图片", CellDataType.IMAGE)
+    .options(options -> options.option(PoiWriteOptions.images(100, 80, 4)));
+
+ReactorExcel
+    .xlsxWriter()
+    .justWrite()
+    .sheet(sheet -> sheet
+        .header("name", "名称")
+        .header(pictures)
+        .rows(dataFlux))
+    .write(outputStream);
+```
+
+`PoiWriteOptions.images(width, height, gap)` 的单位是像素，定义单图最大显示宽高、图片间距和外边距；也可通过 writer 的 `.option(...)` 全局设置，列/单元格设置优先。默认值为 `80 × 80`、间距 `4`，保持原图比例，自动增大列宽和当前行高。到达 Excel 列宽上限（255 字符）后按可用宽度等比缩小；图片太多、连最小间距都无法容纳时导出失败。`null` 或 `ImageValue.of()` 生成空单元格。表头仍写为文本。
+
+图片通过 POI drawing/anchor 嵌入文件，随单元格移动；这是锚定在单元格区域的图片对象。列宽扩大不会拉伸前面行的图片。PNG、JPEG、GIF、BMP 使用 JDK 自带的 ImageIO；TIFF 等格式的缩略图尺寸读取需要当前 JDK 或额外 ImageIO provider 支持。不自动转换 SVG/WebP，也不将多张图片合并成一张。
+
+使用 POI 的枚举明确指定图片类型，或者由工厂按文件头识别：
+
+```java
+import org.apache.poi.common.usermodel.PictureType;
+
+ImageData png = ImageData.of(pngBytes, PictureType.PNG);
+ImageData jpeg = ImageData.of(jpegBytes, PictureType.JPEG);
+ImageData binary = ImageData.of(bytes); // 按文件头识别类型
+ImageData streamed = ImageData.of(inputStream); // 不关闭调用方的流
+
+ImageValue single = ImageValue.of(png);
+ImageValue multiple = ImageValue.of(png, jpeg);
+ImageValue fromList = ImageValue.of(images);
+```
+
+`ImageData` 持有 `byte[]`，不持有引用计数 `ByteBuf`，也不复制传入的数组；导出完成前不要修改数组。`ImageValue` 保存图片列表的快照，`getImages()` 返回不可修改的列表。`getPictureType()` 返回 `PictureType`，只有 POI 写出边界将其转换成内部类型编号。库不处理 URL、Base64 或其他字符串来源，下载、鉴权、解码和调度由调用方负责；IMAGE 单元格的非空值必须是 `ImageValue`。
+
+XLS/XLSX 图片读取只基于原有遍历范围内实际存在的单元格，按图片左上角 anchor 匹配该单元格的行列坐标；同一单元格的多图保持 drawing 中的顺序。普通值和图片值统一使用 `PoiCell` 包装实际 POI Cell；图片通过现有四参数构造传入 `ImageValue`，`getType()` 根据该值返回 `IMAGE`，`cell.value()` 返回的 `Optional<Object>` 中保存 `ImageValue`。普通值仍使用原有三参数构造及类型转换，行列数量沿用原来的物理计数语义。读取器不根据图片扩大范围或补建虚拟行、单元格。一个单元格同时有文字和图片时返回包含图片的 `ImageValue`。写出入口仍只支持 XLSX。
+
+CSV 无法嵌入图片，OutputStream 和 ByteBuf 两条路径遇到 IMAGE 数据单元格均返回 `UnsupportedOperationException`，不会隐式转换为文本。
+
+`ImageLayoutOption` 实现 `CellOption`，负责图片绘制和布局。`PoiExcelWriter.handleWriteOption` 先按原有顺序执行普通选项，再按单元格/列、全局、默认的优先级选择一个图片配置并执行一次，避免全局和列配置重复添加图片。
+
+读取时跳过没有内嵌数据的外链图片，继续读取普通单元格及其他内嵌图片。写出时按 sheet 和行号记录图片行所需的最大高度，在每次写入该行的单元格并执行样式后恢复高度下限，支持固定图片与数据行混写及重新访问已有行；只保存行号和高度，不持有历史 `Row` 对象。行高在 SXSSF 刷出前随单元格写入完成，不依赖工作簿结束后的统一回写。
+
+代码入口为 `ImageData`、`ImageValue`、`CellDataType`、`poi/PoiExcelWriter`、`poi/PoiExcelReader`、`poi/options/ImageLayoutOption` 和 `csv/` 下两条写出路径。上层 `ExcelUtils` 的转换器适配另行处理。SXSSF 的行窗口不会限制工作簿中的图片资源总量；大量原图导出时，应在上游按业务需要准备缩略图。
+
+### 图片验证
+
+图片读写测试使用 `src/test/resources/images/` 中的实际文件：
+
+- `wide.png`（40 × 20）和 `tall.jpg`（10 × 30）：写出单图、多图、布局和读写往返时使用的原始图片。
+- `fixed-cells.xlsx`：`Pictures!B2` 包含单图，`Pictures!C3` 包含按 PNG、JPEG 顺序排列的两张图片，所有 3 × 3 单元格都有实际记录。
+- `named-sheets.xlsx`：`First`、`Second` 两个 sheet 的 `A2` 各有一张图片，用于按名称读取。
+
+`PoiImageWriterTest.shouldWriteResourceImagesToFileWithTextHeaders` 将资源图片写入 `target/images.xlsx`，再打开文件校验图片原始字节、坐标、比例和单元格边界。该文件在测试结束后保留，可直接打开查看，执行 Maven clean 时清理。`PoiImageReaderTest` 直接读取资源 XLSX，并将多 sheet 导出到临时文件后通过 `readToMap` 校验往返结果；XLS 覆盖使用同一组图片构造实际单元格。
+
+外链图片与普通值、内嵌图片混合读取，以及固定图片与数据行混写、同一行多图片高度取最大值和跨 sheet 行高隔离，已补充到上述两个测试类；这些新增用例尚未执行 Java 编译和测试。相关变更沿用 [PR #20](https://github.com/hs-web/reactor-excel/pull/20)。
+
+单元测试还覆盖 `ImageValue` 列表快照、枚举类型、字节和输入流、默认布局、全局配置、列配置覆盖与单次绘制、普通样式执行顺序、文本表头、SXSSF 行窗口、列宽上限、原有物理计数、字符串输入拒绝、CSV 拒绝和失败资源清理。静态差异检查以及资源文件的图片原始字节、顺序、坐标、物理单元格和渲染检查已通过；尚未执行 Java 编译和测试，Java 导出结果在 Excel/WPS 中的实际显示也待验证。按工作区约束由使用者在同一 shell 中切换 JDK 后执行：
+
+```bash
+zsh -lic 'java21; cd /Volumes/sn750/code/reactor-excel; ./mvnw test'
+```
+
 ## 响应式导出
 
 响应式导出由 `ExcelWriter` 统一管理字节编码和上游数据请求：

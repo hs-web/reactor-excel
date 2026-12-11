@@ -7,6 +7,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.csv.CSVFormat;
 import org.apache.commons.csv.CSVPrinter;
 import org.hswebframework.reactor.excel.Cell;
+import org.hswebframework.reactor.excel.CellDataType;
 import org.hswebframework.reactor.excel.ExcelOption;
 import org.hswebframework.reactor.excel.WritableCell;
 import org.hswebframework.reactor.excel.spi.ExcelWriter;
@@ -40,7 +41,9 @@ public class CsvWriter implements ExcelWriter {
 
     @SneakyThrows
     private void doWrite(CSVPrinter printer, Cell cell) {
-
+        if (cell.getType() == CellDataType.IMAGE) {
+            throw new UnsupportedOperationException("CSV does not support IMAGE cells");
+        }
         printer.print(cell.valueAsText().orElse(""));
         if (cell.isEndOfRow()) {
             printer.println();
