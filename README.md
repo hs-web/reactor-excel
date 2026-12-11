@@ -102,6 +102,8 @@ CSV 无法嵌入图片，OutputStream 和 ByteBuf 两条路径遇到 IMAGE 数�
 
 `ImageLayoutOption` 实现 `CellOption`，负责图片绘制和布局。`PoiExcelWriter.handleWriteOption` 先按原有顺序执行普通选项，再按单元格/列、全局、默认的优先级选择一个图片配置并执行一次，避免全局和列配置重复添加图片。
 
+读取时跳过没有内嵌数据的外链图片，继续读取普通单元格及其他内嵌图片。写出时按 sheet 和行号记录图片行所需的最大高度，在每次写入该行的单元格并执行样式后恢复高度下限，支持固定图片与数据行混写及重新访问已有行；只保存行号和高度，不持有历史 `Row` 对象。行高在 SXSSF 刷出前随单元格写入完成，不依赖工作簿结束后的统一回写。
+
 代码入口为 `ImageData`、`ImageValue`、`CellDataType`、`poi/PoiExcelWriter`、`poi/PoiExcelReader`、`poi/options/ImageLayoutOption` 和 `csv/` 下两条写出路径。上层 `ExcelUtils` 的转换器适配另行处理。SXSSF 的行窗口不会限制工作簿中的图片资源总量；大量原图导出时，应在上游按业务需要准备缩略图。
 
 ### 图片验证
@@ -113,6 +115,8 @@ CSV 无法嵌入图片，OutputStream 和 ByteBuf 两条路径遇到 IMAGE 数�
 - `named-sheets.xlsx`：`First`、`Second` 两个 sheet 的 `A2` 各有一张图片，用于按名称读取。
 
 `PoiImageWriterTest.shouldWriteResourceImagesToFileWithTextHeaders` 将资源图片写入 `target/images.xlsx`，再打开文件校验图片原始字节、坐标、比例和单元格边界。该文件在测试结束后保留，可直接打开查看，执行 Maven clean 时清理。`PoiImageReaderTest` 直接读取资源 XLSX，并将多 sheet 导出到临时文件后通过 `readToMap` 校验往返结果；XLS 覆盖使用同一组图片构造实际单元格。
+
+外链图片与普通值、内嵌图片混合读取，以及固定图片与数据行混写、同一行多图片高度取最大值和跨 sheet 行高隔离，已补充到上述两个测试类；这些新增用例尚未执行 Java 编译和测试。相关变更沿用 [PR #20](https://github.com/hs-web/reactor-excel/pull/20)。
 
 单元测试还覆盖 `ImageValue` 列表快照、枚举类型、字节和输入流、默认布局、全局配置、列配置覆盖与单次绘制、普通样式执行顺序、文本表头、SXSSF 行窗口、列宽上限、原有物理计数、字符串输入拒绝、CSV 拒绝和失败资源清理。静态差异检查以及资源文件的图片原始字节、顺序、坐标、物理单元格和渲染检查已通过；尚未执行 Java 编译和测试，Java 导出结果在 Excel/WPS 中的实际显示也待验证。按工作区约束由使用者在同一 shell 中切换 JDK 后执行：
 

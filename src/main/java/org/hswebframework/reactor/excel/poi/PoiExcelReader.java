@@ -99,6 +99,9 @@ public class PoiExcelReader implements ExcelReader {
                 Picture picture = (Picture) shape;
                 ClientAnchor anchor = picture.getClientAnchor();
                 PictureData data = picture.getPictureData();
+                if (data == null) {
+                    continue;
+                }
                 ImageData image = ImageData.of(data.getData(), PictureType.findByOoxmlId(data.getPictureType()));
                 images
                     .computeIfAbsent(new CellAddress(anchor.getRow1(), anchor.getCol1()),

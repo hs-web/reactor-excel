@@ -7,6 +7,9 @@ import org.apache.poi.ss.usermodel.Drawing;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.Workbook;
+import org.apache.poi.xssf.usermodel.XSSFDrawing;
+import org.apache.poi.xssf.usermodel.XSSFPicture;
+import org.apache.poi.xssf.usermodel.XSSFRelation;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.hswebframework.reactor.excel.BoundedCell;
 import org.hswebframework.reactor.excel.CellDataType;
@@ -120,6 +123,61 @@ class PoiImageReaderTest {
             workbook.write(output);
             return output.toByteArray();
         }
+    }
+
+    @Test
+    void shouldSkipLinkedPicturesAndKeepOrdinaryCellsAndEmbeddedPictures() throws IOException {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        try (XSSFWorkbook workbook = new XSSFWorkbook(
+            new ByteArrayInputStream(ImageTestSupport.resource("/images/fixed-cells.xlsx")))) {
+            XSSFDrawing drawing = workbook
+                .getSheetAt(0)
+                .getDrawingPatriarch();
+            XSSFPicture picture = (XSSFPicture) drawing
+                .getShapes()
+                .get(0);
+            String relationship = drawing
+                .getPackagePart()
+                .addExternalRelationship("https://example.com/picture.png", XSSFRelation.IMAGE_PNG.getRelation())
+                .getId();
+            picture
+                .getCTPicture()
+                .getBlipFill()
+                .getBlip()
+                .unsetEmbed();
+            picture
+                .getCTPicture()
+                .getBlipFill()
+                .getBlip()
+                .setLink(relationship);
+            workbook
+                .getSheetAt(0)
+                .getRow(1)
+                .getCell(1)
+                .setCellValue("ordinary text");
+            workbook.write(output);
+        }
+
+        List<BoundedCell> cells = new PoiExcelReader()
+            .read(new ByteArrayInputStream(output.toByteArray()))
+            .collectList()
+            .block(Duration.ofSeconds(10));
+        assertEquals(9, cells.size());
+        BoundedCell ordinary = cells.get(4);
+        assertEquals(CellDataType.STRING, ordinary.getType());
+        assertEquals("ordinary text", ordinary
+            .value()
+            .get());
+        BoundedCell embedded = cells.get(8);
+        assertEquals(CellDataType.IMAGE, embedded.getType());
+        assertEquals(2, images(embedded)
+            .size());
+        assertArrayEquals(ImageTestSupport.resource("/images/wide.png"), images(embedded)
+            .get(0)
+            .getBytes());
+        assertArrayEquals(ImageTestSupport.resource("/images/tall.jpg"), images(embedded)
+            .get(1)
+            .getBytes());
     }
 
     @Test

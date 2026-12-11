@@ -229,6 +229,89 @@ class PoiImageWriterTest {
     }
 
     @Test
+    void shouldKeepImageRowHeightsWhenDataRowsRevisitFixedCells() throws IOException {
+        ImageValue image = ImageValue.of(ImageData.of(ImageTestSupport.resource("/images/tall.jpg")));
+        WritableCell tall = WritableCell.of(0, 1, 1, CellDataType.IMAGE, image, false);
+        tall.options()
+            .option(PoiWriteOptions.images(80, 120, 4));
+        WritableCell shortImage = WritableCell.of(0, 1, 2, CellDataType.IMAGE, image, true);
+        shortImage.options()
+            .option(PoiWriteOptions.images(80, 40, 4));
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        ReactorExcel
+            .xlsxWriter()
+            .justWrite()
+            .sheet(sheet -> sheet
+                .header("name", "Name")
+                .rows(Flux.just(
+                    Collections.<String, Object>singletonMap("name", "first"),
+                    Collections.<String, Object>singletonMap("name", "second"),
+                    Collections.<String, Object>singletonMap("name", "without image")))
+                .cell(tall)
+                .cell(shortImage)
+                .cell(Cell.of(2, 1, true, image, CellDataType.IMAGE)))
+            .option(CellOption.of((poi, cell) -> poi
+                .getRow()
+                .setHeightInPoints(15)))
+            .write(output)
+            .block(Duration.ofSeconds(10));
+
+        try (XSSFWorkbook workbook = new XSSFWorkbook(new ByteArrayInputStream(output.toByteArray()))) {
+            Sheet sheet = workbook.getSheetAt(0);
+            assertEquals((float) Units.pixelToPoints(128), sheet.getRow(1)
+                .getHeightInPoints());
+            assertEquals((float) Units.pixelToPoints(88), sheet.getRow(2)
+                .getHeightInPoints());
+            assertEquals(15F, sheet.getRow(3)
+                .getHeightInPoints());
+            assertEquals("first", sheet.getRow(1)
+                .getCell(0)
+                .getStringCellValue());
+            assertEquals("second", sheet.getRow(2)
+                .getCell(0)
+                .getStringCellValue());
+            List<Picture> pictures = pictures(sheet);
+            assertEquals(3, pictures.size());
+            for (Picture picture : pictures) {
+                ClientAnchor anchor = picture.getClientAnchor();
+                assertTrue(anchor.getDy2() <= sheet.getRow(anchor.getRow1())
+                    .getHeightInPoints() * Units.EMU_PER_POINT);
+            }
+        }
+    }
+
+    @Test
+    void shouldKeepImageRowHeightsIndependentWhenRevisitingSheets() throws IOException {
+        ImageValue image = ImageValue.of(ImageData.of(ImageTestSupport.resource("/images/tall.jpg")));
+        WritableCell tall = WritableCell.of(0, 0, 0, CellDataType.IMAGE, image, false);
+        tall.options()
+            .option(PoiWriteOptions.images(80, 120, 4));
+        WritableCell shortImage = WritableCell.of(1, 0, 0, CellDataType.IMAGE, image, false);
+        shortImage.options()
+            .option(PoiWriteOptions.images(80, 40, 4));
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        new PoiExcelWriter()
+            .write(Flux.just(
+                tall,
+                shortImage,
+                WritableCell.of(0, 0, 1, CellDataType.STRING, "first", true),
+                WritableCell.of(1, 0, 1, CellDataType.STRING, "second", true)
+            ), output, CellOption.of((poi, cell) -> poi
+                .getRow()
+                .setHeightInPoints(15)))
+            .block(Duration.ofSeconds(10));
+
+        try (XSSFWorkbook workbook = new XSSFWorkbook(new ByteArrayInputStream(output.toByteArray()))) {
+            assertEquals((float) Units.pixelToPoints(128), workbook.getSheetAt(0)
+                .getRow(0)
+                .getHeightInPoints());
+            assertEquals((float) Units.pixelToPoints(48), workbook.getSheetAt(1)
+                .getRow(0)
+                .getHeightInPoints());
+        }
+    }
+
+    @Test
     void shouldHandleEmptyImagesAndIndependentSheets() throws IOException {
         ImageData image = ImageData.of(ImageTestSupport.resource("/images/wide.png"));
         ByteArrayOutputStream output = new ByteArrayOutputStream();

@@ -28,6 +28,8 @@ import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.Date;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -273,9 +275,7 @@ public class PoiExcelWriter implements ExcelWriter {
 
         private boolean closed;
 
-        private Row imageRow;
-
-        private float imageRowHeight;
+        private final Map<Integer, Map<Integer, Float>> imageRowHeights = new HashMap<>();
 
         private PoiWriteResource(Workbook workbook,
                                  OutputStream outputStream,
@@ -307,15 +307,14 @@ public class PoiExcelWriter implements ExcelWriter {
                     throw new IllegalStateException("POI writer is closed");
                 }
                 Row row = PoiExcelWriter.this.writeCell(workbook, context, options, cell);
-                if (row != imageRow) {
-                    imageRow = row;
-                    imageRowHeight = 0;
-                }
+                Map<Integer, Float> rowHeights = imageRowHeights
+                    .computeIfAbsent(cell.getSheetIndex(), ignored -> new HashMap<>());
                 if (cell.getType() == CellDataType.IMAGE) {
-                    imageRowHeight = Math.max(imageRowHeight, row.getHeightInPoints());
+                    rowHeights.merge(row.getRowNum(), row.getHeightInPoints(), Math::max);
                 }
-                if (imageRowHeight > 0) {
-                    // Later columns may apply row styles; they must not shrink an already drawn image.
+                Float imageRowHeight = rowHeights.get(row.getRowNum());
+                if (imageRowHeight != null) {
+                    // Fixed cells and data rows may revisit this row after other rows were written.
                     row.setHeightInPoints(Math.max(row.getHeightInPoints(), imageRowHeight));
                 }
             } finally {
