@@ -53,6 +53,8 @@ ReactorExcel
         .subscribe();
 ```
 
+`ExcelHeader.type` 描述数据行的类型。`writer(...)`、`xlsxWriter()` 和 `writeFor(...)` 生成的列标题统一使用 `CellDataType.STRING`，数据行仍使用声明的类型，避免布尔、公式等列的文本标题被当作数据转换。
+
 ## 图片读写
 
 将数据列声明为 `CellDataType.IMAGE`，即可在 XLSX 中嵌入图片。单元格的读写值统一为 `ImageValue`，通过 `getImages()` 获取其中的 `List<ImageData>`；`ImageData` 描述一张图片的字节和 POI `PictureType` 枚举。单图和多图使用相同的值类型，多图按输入顺序横向排列。
