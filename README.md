@@ -57,9 +57,9 @@ ReactorExcel
 
 ## 图片读写
 
-将数据列声明为 `CellDataType.IMAGE`，即可在 XLSX 中嵌入图片。单元格的读写值统一为 `ImageValue`，通过 `getImages()` 获取其中的 `List<ImageData>`；`ImageData` 描述一张图片的字节和 POI `PictureType` 枚举。单图和多图使用相同的值类型，多图按输入顺序横向排列。
+将数据列声明为 `CellDataType.IMAGE`，即可在 XLSX 中嵌入图片。单元格的读写值统一为 `ImageValue`，通过 `getImages()` 获取其中的 `List<ImageData>`；`ImageData` 描述一张图片的输入流来源和 POI `PictureType` 枚举。单图和多图使用相同的值类型，多图按输入顺序横向排列。
 
-调用方先完成 URL 下载或 Base64 解码，再将每行的 `pictures` 字段填为 `ImageValue`：
+调用方将每行的 `pictures` 字段填为 `ImageValue`；通过输入流工厂提供图片时，无需在构造行数据时提前读完整张图片。URL 下载或 Base64 解码由调用方处理：
 
 ```java
 ExcelHeader pictures = new ExcelHeader("pictures", "图片", CellDataType.IMAGE)
@@ -83,18 +83,30 @@ ReactorExcel
 
 ```java
 import org.apache.poi.common.usermodel.PictureType;
+import java.nio.file.Files;
 
+ImageData deferred = ImageData.fromStream(() -> Files.newInputStream(imagePath)); // 读取时按文件头识别
+ImageData declared = ImageData.fromStream(() -> Files.newInputStream(imagePath), PictureType.PNG);
 ImageData png = ImageData.of(pngBytes, PictureType.PNG);
 ImageData jpeg = ImageData.of(jpegBytes, PictureType.JPEG);
+ImageData pngByExtension = ImageData.fromStreamAndExtension(() -> Files.newInputStream(imagePath), "PNG");
 ImageData binary = ImageData.of(bytes); // 按文件头识别类型
-ImageData streamed = ImageData.of(inputStream); // 不关闭调用方的流
+ImageData snapshot = ImageData.of(inputStream); // 立即读取，不关闭调用方的流
 
 ImageValue single = ImageValue.of(png);
 ImageValue multiple = ImageValue.of(png, jpeg);
 ImageValue fromList = ImageValue.of(images);
 ```
 
-`ImageData` 持有 `byte[]`，不持有引用计数 `ByteBuf`，也不复制传入的数组；导出完成前不要修改数组。`ImageValue` 保存图片列表的快照，`getImages()` 返回不可修改的列表。`getPictureType()` 返回 `PictureType`，只有 POI 写出边界将其转换成内部类型编号。库不处理 URL、Base64 或其他字符串来源，下载、鉴权、解码和调度由调用方负责；IMAGE 单元格的非空值必须是 `ImageValue`。
+`ImageData.fromStream(Callable<? extends InputStream>)` 只保存输入流工厂，构造时不打开或读取来源，实际消费时通过 POI `FileMagic` 按文件头识别图片类型；也可使用带 `PictureType` 的重载明确指定类型。库不从 URL 或文件名自动提取格式。工厂每次调用必须返回新的流，支持同一图片写入多行及重复订阅导出；也可返回调用方适配的 `ReactiveInputStream`，库不绑定该实现或新增依赖。源流的网络超时和响应中断能力由调用方适配器负责。
+
+`fromStreamAndExtension` 接受带点或不带点的扩展名，忽略大小写，并支持 `jpeg` 别名；`fromStreamAndContentType` 按 MIME 类型忽略大小写匹配。只有当前 POI 写出支持的类型才作为声明类型，空值、无法识别的提示以及 `.dat` 对应的 `UNKNOWN` 等不支持类型均改由文件头识别，识别在消费流时执行；直接传入不支持的 `PictureType` 仍会报错。相关实现集中在 `ImageData`；静态差异检查通过，未执行 Java 编译或测试，扩展名别名、类型筛选及来源的识别时机待使用者按下方命令运行验证。
+
+`openStream()` 返回支持 mark/reset、由调用方负责关闭的输入流；来源工厂返回 `null` 时统一转换为空流，写出器跳过当前图片并继续处理后续图片和行，原布局槽位保留。来源工厂或流读取抛出的异常仍沿写出链传播。写出器打开的流由写出器在读取结束或失败时关闭。现有 `of(InputStream)` 仍立即读取且不关闭调用方的流。`byte[]` 入口通过 `ByteArrayInputStream` 适配，构造时不复制传入的数组，导出完成前不要修改数组；不持有引用计数 `ByteBuf`。空来源跳过行为待运行验证。
+
+`getPictureType(input)` 使用 `openStream()` 返回的流识别类型，读取文件头后复位，不关闭流；消费者可继续读取完整图片，避免为类型识别额外打开来源。无参 `getPictureType()` 在已声明类型时直接返回枚举，未声明时会另行打开一个流、读取文件头并关闭，需要在允许阻塞的线程调用。类型识别结果不缓存。
+
+`ImageValue` 保存图片列表的快照，`getImages()` 返回不可修改的列表。`getPictureType()` 返回 `PictureType`，只有 POI 写出边界将其转换成内部类型编号。库不处理 URL、Base64 或其他字符串来源，下载、鉴权、解码和来源调度由调用方负责；IMAGE 单元格的非空值必须是 `ImageValue`。
 
 XLS/XLSX 图片读取只基于原有遍历范围内实际存在的单元格，按图片左上角 anchor 匹配该单元格的行列坐标；同一单元格的多图保持 drawing 中的顺序。普通值和图片值统一使用 `PoiCell` 包装实际 POI Cell；图片通过现有四参数构造传入 `ImageValue`，`getType()` 根据该值返回 `IMAGE`，`cell.value()` 返回的 `Optional<Object>` 中保存 `ImageValue`。普通值仍使用原有三参数构造及类型转换，行列数量沿用原来的物理计数语义。读取器不根据图片扩大范围或补建虚拟行、单元格。一个单元格同时有文字和图片时返回包含图片的 `ImageValue`。写出入口仍只支持 XLSX。
 
@@ -102,9 +114,13 @@ CSV 无法嵌入图片，OutputStream 和 ByteBuf 两条路径遇到 IMAGE 数�
 
 `ImageLayoutOption` 实现 `CellOption`，负责图片绘制和布局。`PoiExcelWriter.handleWriteOption` 先按原有顺序执行普通选项，再按单元格/列、全局、默认的优先级选择一个图片配置并执行一次，避免全局和列配置重复添加图片。
 
+图片来源通过 `openStream()` 传递给写出适配层。当前 `ImageLayoutOption` 在现有 POI 阻塞调度线程中按图片顺序打开、读取并关闭流，仅在适配处将当前图片物化为字节；类型识别通过该数组的 `ByteArrayInputStream` 完成，不额外打开来源，尺寸识别和 POI 嵌入共用同一份数组，不预加载整个单元格的图片。读取失败沿原写出链传播。后续可仅调整该适配处，调用方继续使用输入流契约。
+
+POI 适配处仍同步读取图片，导出取消时需等待正在执行的读取返回，再完成该流和工作簿的关闭；输入流工厂不提供强制中断任意来源的能力，网络来源应配置读取超时。
+
 读取时跳过没有内嵌数据的外链图片，继续读取普通单元格及其他内嵌图片。写出时按 sheet 和行号记录图片行所需的最大高度，在每次写入该行的单元格并执行样式后恢复高度下限，支持固定图片与数据行混写及重新访问已有行；只保存行号和高度，不持有历史 `Row` 对象。行高在 SXSSF 刷出前随单元格写入完成，不依赖工作簿结束后的统一回写。
 
-代码入口为 `ImageData`、`ImageValue`、`CellDataType`、`poi/PoiExcelWriter`、`poi/PoiExcelReader`、`poi/options/ImageLayoutOption` 和 `csv/` 下两条写出路径。上层 `ExcelUtils` 的转换器适配另行处理。SXSSF 的行窗口不会限制工作簿中的图片资源总量；大量原图导出时，应在上游按业务需要准备缩略图。
+代码入口为 `ImageData`、`ImageValue`、`CellDataType`、`poi/PoiExcelWriter`、`poi/PoiExcelReader`、`poi/options/ImageLayoutOption` 和 `csv/` 下两条写出路径。上层业务地址及文件保存由 `jetlinks-components/io-component` 的 `ImageExcelValueResolver` 适配。SXSSF 的行窗口不会限制工作簿中的图片资源总量；大量原图导出时，应在上游按业务需要准备缩略图。
 
 ### 图片验证
 
@@ -118,7 +134,7 @@ CSV 无法嵌入图片，OutputStream 和 ByteBuf 两条路径遇到 IMAGE 数�
 
 外链图片与普通值、内嵌图片混合读取，以及固定图片与数据行混写、同一行多图片高度取最大值和跨 sheet 行高隔离，已补充到上述两个测试类；这些新增用例尚未执行 Java 编译和测试。相关变更沿用 [PR #20](https://github.com/hs-web/reactor-excel/pull/20)。
 
-单元测试还覆盖 `ImageValue` 列表快照、枚举类型、字节和输入流、默认布局、全局配置、列配置覆盖与单次绘制、普通样式执行顺序、文本表头、SXSSF 行窗口、列宽上限、原有物理计数、字符串输入拒绝、CSV 拒绝和失败资源清理。静态差异检查以及资源文件的图片原始字节、顺序、坐标、物理单元格和渲染检查已通过；尚未执行 Java 编译和测试，Java 导出结果在 Excel/WPS 中的实际显示也待验证。按工作区约束由使用者在同一 shell 中切换 JDK 后执行：
+单元测试还覆盖 `ImageValue` 列表快照、枚举类型、字节和输入流、默认布局、全局配置、列配置覆盖与单次绘制、普通样式执行顺序、文本表头、SXSSF 行窗口、列宽上限、原有物理计数、字符串输入拒绝、CSV 拒绝和失败资源清理。静态差异检查以及资源文件的图片原始字节、顺序、坐标、物理单元格和渲染检查已通过；尚未执行 Java 编译和测试，Java 导出结果在 Excel/WPS 中的实际显示也待验证。既有图片测试通过 `ImageTestSupport.readBytes` 打开并关闭 `openStream()`，保留原有字节断言，不再依赖已移除的 `getBytes()`。输入流工厂的延迟与重复打开、文件头复位及异常关闭行为尚未经过运行验证。按工作区约束由使用者在同一 shell 中切换 JDK 后执行：
 
 ```bash
 zsh -lic 'java21; cd /Volumes/sn750/code/reactor-excel; ./mvnw test'

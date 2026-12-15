@@ -19,7 +19,7 @@ class ImageDataTest {
         for (int i = 0; i < formats.length; i++) {
             byte[] bytes = ImageTestSupport.image(8, 4, formats[i]);
             ImageData image = ImageData.of(bytes);
-            assertArrayEquals(bytes, image.getBytes());
+            assertArrayEquals(bytes, ImageTestSupport.readBytes(image));
             assertEquals(types[i], image.getPictureType());
         }
     }
@@ -29,7 +29,7 @@ class ImageDataTest {
         byte[] bytes = ImageTestSupport.image(8, 4, "png");
         ImageData image = ImageData.of(bytes, PictureType.PNG);
         assertEquals(PictureType.PNG, image.getPictureType());
-        assertArrayEquals(bytes, image.getBytes());
+        assertArrayEquals(bytes, ImageTestSupport.readBytes(image));
     }
 
     @Test
@@ -42,8 +42,7 @@ class ImageDataTest {
                 closed.set(true);
             }
         }) {
-            assertArrayEquals(bytes, ImageData.of(input)
-                .getBytes());
+            assertArrayEquals(bytes, ImageTestSupport.readBytes(ImageData.of(input)));
             assertFalse(closed.get());
         }
         assertTrue(closed.get());

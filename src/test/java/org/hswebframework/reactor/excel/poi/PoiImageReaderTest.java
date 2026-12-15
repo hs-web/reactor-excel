@@ -76,9 +76,8 @@ class PoiImageReaderTest {
             assertTrue(multiple.isLastRow());
             assertEquals(3, multiple.getNumberOfRows());
             assertEquals(3, multiple.getNumberOfColumns());
-            assertArrayEquals(first, images(single)
-                .get(0)
-                .getBytes());
+            assertArrayEquals(first, ImageTestSupport.readBytes(images(single)
+                .get(0)));
             assertEquals(2, images(multiple)
                 .size());
             assertEquals(PictureType.PNG, images(multiple)
@@ -87,12 +86,10 @@ class PoiImageReaderTest {
             assertEquals(PictureType.JPEG, images(multiple)
                 .get(1)
                 .getPictureType());
-            assertArrayEquals(first, images(multiple)
-                .get(0)
-                .getBytes());
-            assertArrayEquals(second, images(multiple)
-                .get(1)
-                .getBytes());
+            assertArrayEquals(first, ImageTestSupport.readBytes(images(multiple)
+                .get(0)));
+            assertArrayEquals(second, ImageTestSupport.readBytes(images(multiple)
+                .get(1)));
         }
     }
 
@@ -172,12 +169,10 @@ class PoiImageReaderTest {
         assertEquals(CellDataType.IMAGE, embedded.getType());
         assertEquals(2, images(embedded)
             .size());
-        assertArrayEquals(ImageTestSupport.resource("/images/wide.png"), images(embedded)
-            .get(0)
-            .getBytes());
-        assertArrayEquals(ImageTestSupport.resource("/images/tall.jpg"), images(embedded)
-            .get(1)
-            .getBytes());
+        assertArrayEquals(ImageTestSupport.resource("/images/wide.png"), ImageTestSupport.readBytes(images(embedded)
+            .get(0)));
+        assertArrayEquals(ImageTestSupport.resource("/images/tall.jpg"), ImageTestSupport.readBytes(images(embedded)
+            .get(1)));
     }
 
     @Test
@@ -265,8 +260,7 @@ class PoiImageReaderTest {
         assertEquals(name, row.get("Tail"));
         ImageValue value = (ImageValue) row.get("Picture");
         List<ImageData> images = value.getImages();
-        assertArrayEquals(png, images.get(0)
-            .getBytes());
+        assertArrayEquals(png, ImageTestSupport.readBytes(images.get(0)));
     }
 
     private static void picture(Workbook workbook, Drawing<?> drawing, byte[] bytes, int row, int column) {
@@ -287,10 +281,8 @@ class PoiImageReaderTest {
         ImageValue value = (ImageValue) row.get("Pictures");
         List<ImageData> images = value.getImages();
         assertEquals(2, images.size());
-        assertArrayEquals(first, images.get(0)
-            .getBytes());
-        assertArrayEquals(second, images.get(1)
-            .getBytes());
+        assertArrayEquals(first, ImageTestSupport.readBytes(images.get(0)));
+        assertArrayEquals(second, ImageTestSupport.readBytes(images.get(1)));
     }
 
     private static List<ImageData> images(BoundedCell cell) {

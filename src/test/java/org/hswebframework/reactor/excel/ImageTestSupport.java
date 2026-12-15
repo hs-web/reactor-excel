@@ -8,10 +8,20 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+
 /** Image fixtures shared by parsing, serialization and round-trip tests. */
 public final class ImageTestSupport {
 
     private ImageTestSupport() {
+    }
+
+    public static byte[] readBytes(ImageData image) {
+        return assertDoesNotThrow(() -> {
+            try (InputStream input = image.openStream()) {
+                return IOUtils.toByteArray(input);
+            }
+        });
     }
 
     public static byte[] resource(String name) throws IOException {

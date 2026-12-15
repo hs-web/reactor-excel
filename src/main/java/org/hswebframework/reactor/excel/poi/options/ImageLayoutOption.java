@@ -3,12 +3,8 @@ package org.hswebframework.reactor.excel.poi.options;
 import lombok.Getter;
 import lombok.SneakyThrows;
 import org.apache.poi.common.usermodel.PictureType;
-import org.apache.poi.ss.usermodel.Cell;
-import org.apache.poi.ss.usermodel.ClientAnchor;
-import org.apache.poi.ss.usermodel.Drawing;
-import org.apache.poi.ss.usermodel.Row;
-import org.apache.poi.ss.usermodel.Sheet;
-import org.apache.poi.ss.usermodel.Workbook;
+import org.apache.poi.ss.usermodel.*;
+import org.apache.poi.util.IOUtils;
 import org.apache.poi.util.Units;
 import org.hswebframework.reactor.excel.CellDataType;
 import org.hswebframework.reactor.excel.ImageData;
@@ -20,7 +16,7 @@ import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
 import javax.imageio.stream.MemoryCacheImageInputStream;
 import java.io.ByteArrayInputStream;
-import java.io.IOException;
+import java.io.InputStream;
 import java.util.Iterator;
 import java.util.List;
 
@@ -57,7 +53,7 @@ public final class ImageLayoutOption implements CellOption {
     }
 
     @Override
-    @SneakyThrows(IOException.class)
+    @SneakyThrows
     public void cell(Cell poiCell, WritableCell cell, Context context) {
         if (cell.getType() != CellDataType.IMAGE) {
             return;
@@ -85,16 +81,28 @@ public final class ImageLayoutOption implements CellOption {
         sheet.setColumnWidth(column, Math.max(sheet.getColumnWidth(column), columnWidth));
         row.setHeightInPoints(Math.max(row.getHeightInPoints(), (float) Units.pixelToPoints(height + 2 * gap)));
         double slotWidth = Math.min(width,
-                                   (sheet.getColumnWidthInPixels(column) - (images.size() + 1D) * gap) / images.size());
+                                    (sheet.getColumnWidthInPixels(column) - (images.size() + 1D) * gap) / images.size());
         if (slotWidth < 1) {
             throw new IllegalArgumentException("Too many images to fit in one Excel column with the configured spacing");
         }
         Drawing<?> drawing = context.computeIfAbsent(sheet, ignored -> sheet.createDrawingPatriarch());
         for (int i = 0; i < images.size(); i++) {
             ImageData image = images.get(i);
-            PictureType pictureType = image.getPictureType();
+            // Materialize only at the POI boundary; the public image source remains stream-based.
+            byte[] bytes = null;
+            PictureType pictureType = null;
+            try (InputStream stream = image.openStream()) {
+                bytes = IOUtils.toByteArray(stream);
+                if (bytes != null && bytes.length != 0) {
+                    pictureType = image.getPictureType(new ByteArrayInputStream(bytes));
+                }
+            }
+            if (bytes == null || bytes.length == 0) {
+                // Empty stream
+                continue;
+            }
             // Read dimensions without decoding the entire raster or using ImageIO's disk cache.
-            try (MemoryCacheImageInputStream input = new MemoryCacheImageInputStream(new ByteArrayInputStream(image.getBytes()))) {
+            try (MemoryCacheImageInputStream input = new MemoryCacheImageInputStream(new ByteArrayInputStream(bytes))) {
                 Iterator<ImageReader> readers = ImageIO.getImageReaders(input);
                 if (!readers.hasNext()) {
                     throw new IllegalArgumentException("No ImageIO reader for image type " + pictureType);
@@ -122,7 +130,7 @@ public final class ImageLayoutOption implements CellOption {
                     anchor.setDy1((int) Math.round(top * Units.EMU_PER_PIXEL));
                     anchor.setDy2((int) Math.round((top + pictureHeight) * Units.EMU_PER_PIXEL));
                     anchor.setAnchorType(ClientAnchor.AnchorType.MOVE_DONT_RESIZE);
-                    drawing.createPicture(anchor, workbook.addPicture(image.getBytes(), pictureType.ooxmlId));
+                    drawing.createPicture(anchor, workbook.addPicture(bytes, pictureType.ooxmlId));
                 } finally {
                     reader.dispose();
                 }

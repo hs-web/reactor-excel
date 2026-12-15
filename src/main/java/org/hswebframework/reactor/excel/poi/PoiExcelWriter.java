@@ -1,6 +1,7 @@
 package org.hswebframework.reactor.excel.poi;
 
 import lombok.SneakyThrows;
+import lombok.extern.slf4j.Slf4j;
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
@@ -42,6 +43,7 @@ import java.util.concurrent.locks.ReentrantLock;
  * XLSX bytes are available only after the workbook has been built, so byte demand does not provide
  * cell-level backpressure.</p>
  */
+@Slf4j
 public class PoiExcelWriter implements ExcelWriter {
 
     @Override
@@ -164,8 +166,14 @@ public class PoiExcelWriter implements ExcelWriter {
             acquireWriteResource(outputStream, scheduler, options),
             resource -> resource.write(dataStream),
             PoiWriteResource::closeAsync,
-            (resource, error) -> resource.closeAsync(),
-            PoiWriteResource::closeAsync
+            (resource, error) -> {
+                log.error("Excel writing failed, cleaning up workbook", error);
+                return resource.closeAsync();
+            },
+            resource -> {
+                log.warn("Excel writing cancelled, cleaning up workbook");
+                return resource.closeAsync();
+            }
         );
     }
 

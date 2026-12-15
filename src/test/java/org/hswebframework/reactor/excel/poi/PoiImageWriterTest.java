@@ -364,7 +364,7 @@ class PoiImageWriterTest {
             assertEquals(CellType.BLANK, sheet.getRow(0)
                 .getCell(0)
                 .getCellType());
-            assertArrayEquals(image.getBytes(), pictures.get(124)
+            assertArrayEquals(ImageTestSupport.readBytes(image), pictures.get(124)
                 .getPictureData()
                 .getData());
         }
