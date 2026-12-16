@@ -2,11 +2,13 @@ package org.hswebframework.reactor.excel.poi;
 
 import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.poi.openxml4j.opc.ZipPackage;
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.Workbook;
 import org.apache.poi.xssf.streaming.SXSSFWorkbook;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.hswebframework.reactor.excel.*;
 import org.hswebframework.reactor.excel.context.Context;
 import org.hswebframework.reactor.excel.poi.options.CellOption;
@@ -23,6 +25,8 @@ import reactor.core.publisher.MonoSink;
 import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.OutputStream;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -51,8 +55,19 @@ public class PoiExcelWriter implements ExcelWriter {
         return new String[]{ExcelWriter.FORMAT_XLSX};
     }
 
+    @SneakyThrows
     protected Workbook createWorkBook() {
-        return new SXSSFWorkbook();
+        if (!ZipPackage.useTempFilePackageParts()) {
+            return new SXSSFWorkbook();
+        }
+
+        // A new XSSFWorkbook saves its package to an internal byte array on close.
+        // Reopen an empty workbook so that close won't serialize all the images again.
+        ByteArrayOutputStream template = new ByteArrayOutputStream();
+        try (XSSFWorkbook empty = new XSSFWorkbook()) {
+            empty.write(template);
+        }
+        return new SXSSFWorkbook(new XSSFWorkbook(new ByteArrayInputStream(template.toByteArray())));
     }
 
     /**

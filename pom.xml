@@ -48,7 +48,7 @@
         <blockhound.version>1.0.17.RELEASE</blockhound.version>
         <reactor.version>2020.0.31</reactor.version>
         <netty.version>4.1.137.Final</netty.version>
-        <apache.poi.version>5.2.3</apache.poi.version>
+        <apache.poi.version>5.5.1</apache.poi.version>
     </properties>
 
     <profiles>

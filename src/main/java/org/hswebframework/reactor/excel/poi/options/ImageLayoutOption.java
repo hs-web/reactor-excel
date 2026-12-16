@@ -6,6 +6,8 @@ import org.apache.poi.common.usermodel.PictureType;
 import org.apache.poi.ss.usermodel.*;
 import org.apache.poi.util.IOUtils;
 import org.apache.poi.util.Units;
+import org.apache.poi.xssf.streaming.SXSSFWorkbook;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.hswebframework.reactor.excel.CellDataType;
 import org.hswebframework.reactor.excel.ImageData;
 import org.hswebframework.reactor.excel.ImageValue;
@@ -15,7 +17,9 @@ import org.hswebframework.reactor.excel.context.Context;
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
 import javax.imageio.stream.MemoryCacheImageInputStream;
+import java.awt.Dimension;
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.util.Iterator;
 import java.util.List;
@@ -86,54 +90,73 @@ public final class ImageLayoutOption implements CellOption {
             throw new IllegalArgumentException("Too many images to fit in one Excel column with the configured spacing");
         }
         Drawing<?> drawing = context.computeIfAbsent(sheet, ignored -> sheet.createDrawingPatriarch());
+        Workbook pictureWorkbook = workbook instanceof SXSSFWorkbook
+            ? ((SXSSFWorkbook) workbook).getXSSFWorkbook()
+            : workbook;
         for (int i = 0; i < images.size(); i++) {
             ImageData image = images.get(i);
-            // Materialize only at the POI boundary; the public image source remains stream-based.
-            byte[] bytes = null;
-            PictureType pictureType = null;
+            int pictureIndex;
+            Dimension size;
             try (InputStream stream = image.openStream()) {
-                bytes = IOUtils.toByteArray(stream);
-                if (bytes != null && bytes.length != 0) {
-                    pictureType = image.getPictureType(new ByteArrayInputStream(bytes));
+                stream.mark(1);
+                if (stream.read() < 0) {
+                    continue;
+                }
+                stream.reset();
+                PictureType pictureType = image.getPictureType(stream);
+                if (pictureWorkbook instanceof XSSFWorkbook) {
+                    XSSFWorkbook xssf = (XSSFWorkbook) pictureWorkbook;
+                    pictureIndex = xssf.addPicture(stream, pictureType.ooxmlId);
+                    // Read the embedded image header without reopening the source or copying the image.
+                    try (InputStream embedded = xssf
+                        .getAllPictures()
+                        .get(pictureIndex)
+                        .getPackagePart()
+                        .getInputStream()) {
+                        size = readDimensions(embedded, pictureType);
+                    }
+                } else {
+                    byte[] bytes = IOUtils.toByteArray(stream);
+                    size = readDimensions(new ByteArrayInputStream(bytes), pictureType);
+                    pictureIndex = workbook.addPicture(bytes, pictureType.ooxmlId);
                 }
             }
-            if (bytes == null || bytes.length == 0) {
-                // Empty stream
-                continue;
+
+            double scale = Math.min(slotWidth / size.width, (double) height / size.height);
+            double pictureWidth = size.width * scale;
+            double pictureHeight = size.height * scale;
+            double left = gap + i * (slotWidth + gap) + (slotWidth - pictureWidth) / 2;
+            double top = (row.getHeightInPoints() * Units.PIXEL_DPI / Units.POINT_DPI - pictureHeight) / 2;
+            ClientAnchor anchor = workbook
+                .getCreationHelper()
+                .createClientAnchor();
+            // Both markers stay inside this cell. Later wider rows do not stretch earlier images.
+            anchor.setCol1(column);
+            anchor.setCol2(column);
+            anchor.setRow1(row.getRowNum());
+            anchor.setRow2(row.getRowNum());
+            anchor.setDx1((int) Math.round(left * Units.EMU_PER_PIXEL));
+            anchor.setDx2((int) Math.round((left + pictureWidth) * Units.EMU_PER_PIXEL));
+            anchor.setDy1((int) Math.round(top * Units.EMU_PER_PIXEL));
+            anchor.setDy2((int) Math.round((top + pictureHeight) * Units.EMU_PER_PIXEL));
+            anchor.setAnchorType(ClientAnchor.AnchorType.MOVE_DONT_RESIZE);
+            drawing.createPicture(anchor, pictureIndex);
+        }
+    }
+
+    private static Dimension readDimensions(InputStream stream, PictureType pictureType) throws IOException {
+        // Read dimensions without decoding the entire raster or using ImageIO's disk cache.
+        try (MemoryCacheImageInputStream input = new MemoryCacheImageInputStream(stream)) {
+            Iterator<ImageReader> readers = ImageIO.getImageReaders(input);
+            if (!readers.hasNext()) {
+                throw new IllegalArgumentException("No ImageIO reader for image type " + pictureType);
             }
-            // Read dimensions without decoding the entire raster or using ImageIO's disk cache.
-            try (MemoryCacheImageInputStream input = new MemoryCacheImageInputStream(new ByteArrayInputStream(bytes))) {
-                Iterator<ImageReader> readers = ImageIO.getImageReaders(input);
-                if (!readers.hasNext()) {
-                    throw new IllegalArgumentException("No ImageIO reader for image type " + pictureType);
-                }
-                ImageReader reader = readers.next();
-                try {
-                    reader.setInput(input);
-                    int imageWidth = reader.getWidth(0);
-                    int imageHeight = reader.getHeight(0);
-                    double scale = Math.min(slotWidth / imageWidth, (double) height / imageHeight);
-                    double pictureWidth = imageWidth * scale;
-                    double pictureHeight = imageHeight * scale;
-                    double left = gap + i * (slotWidth + gap) + (slotWidth - pictureWidth) / 2;
-                    double top = (row.getHeightInPoints() * Units.PIXEL_DPI / Units.POINT_DPI - pictureHeight) / 2;
-                    ClientAnchor anchor = workbook
-                        .getCreationHelper()
-                        .createClientAnchor();
-                    // Both markers stay inside this cell. Later wider rows do not stretch earlier images.
-                    anchor.setCol1(column);
-                    anchor.setCol2(column);
-                    anchor.setRow1(row.getRowNum());
-                    anchor.setRow2(row.getRowNum());
-                    anchor.setDx1((int) Math.round(left * Units.EMU_PER_PIXEL));
-                    anchor.setDx2((int) Math.round((left + pictureWidth) * Units.EMU_PER_PIXEL));
-                    anchor.setDy1((int) Math.round(top * Units.EMU_PER_PIXEL));
-                    anchor.setDy2((int) Math.round((top + pictureHeight) * Units.EMU_PER_PIXEL));
-                    anchor.setAnchorType(ClientAnchor.AnchorType.MOVE_DONT_RESIZE);
-                    drawing.createPicture(anchor, workbook.addPicture(bytes, pictureType.ooxmlId));
-                } finally {
-                    reader.dispose();
-                }
+            ImageReader reader = readers.next();
+            try {
+                reader.setInput(input);
+                return new Dimension(reader.getWidth(0), reader.getHeight(0));
+            } finally {
+                reader.dispose();
             }
         }
     }

@@ -2,6 +2,7 @@ package org.hswebframework.reactor.excel.spec;
 
 import org.hswebframework.reactor.excel.BoundedCell;
 import org.hswebframework.reactor.excel.Cell;
+import org.hswebframework.reactor.excel.ExcelFile;
 import org.hswebframework.reactor.excel.ExcelOption;
 import org.hswebframework.reactor.excel.InSheetCell;
 import org.hswebframework.reactor.excel.spi.ExcelReader;
@@ -51,17 +52,19 @@ class DefaultReaderSpec<T> implements ReaderSpec.MultiSheetHeaderReaderSpec<T>,
 
     @Override
     public Flux<T> read(InputStream stream, ExcelOption... options) {
+        return transfer(reader.read(stream, options));
+    }
+
+    @Override
+    public Flux<T> readFile(ExcelFile file, ExcelOption... options) {
+        return transfer(reader.readFile(file, options));
+    }
+
+    Flux<T> transfer(Flux<? extends Cell> cells) {
         if (wrappers.isEmpty()) {
             //未设置包装器,调用wrapper方法或者sheet方法进行设置
             throw new UnsupportedOperationException("wrapper can not be empty.");
         }
-        return transfer(
-                reader.read(stream, options)
-        );
-    }
-
-    Flux<T> transfer(Flux<? extends Cell> cells) {
-
         AtomicReference<T> current = new AtomicReference<>();
         Map<Integer, InSheetCell> headerMapping = new HashMap<>();
 

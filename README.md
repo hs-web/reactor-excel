@@ -102,7 +102,7 @@ ImageValue fromList = ImageValue.of(images);
 
 `fromStreamAndExtension` 接受带点或不带点的扩展名，忽略大小写，并支持 `jpeg` 别名；`fromStreamAndContentType` 按 MIME 类型忽略大小写匹配。只有当前 POI 写出支持的类型才作为声明类型，空值、无法识别的提示以及 `.dat` 对应的 `UNKNOWN` 等不支持类型均改由文件头识别，识别在消费流时执行；直接传入不支持的 `PictureType` 仍会报错。相关实现集中在 `ImageData`；静态差异检查通过，未执行 Java 编译或测试，扩展名别名、类型筛选及来源的识别时机待使用者按下方命令运行验证。
 
-`openStream()` 返回支持 mark/reset、由调用方负责关闭的输入流；来源工厂返回 `null` 时统一转换为空流，写出器跳过当前图片并继续处理后续图片和行，原布局槽位保留。来源工厂或流读取抛出的异常仍沿写出链传播。写出器打开的流由写出器在读取结束或失败时关闭。现有 `of(InputStream)` 仍立即读取且不关闭调用方的流。`byte[]` 入口通过 `ByteArrayInputStream` 适配，构造时不复制传入的数组，导出完成前不要修改数组；不持有引用计数 `ByteBuf`。空来源跳过行为待运行验证。
+`openStream()` 返回支持 mark/reset、由调用方负责关闭的输入流。来源工厂返回 `null` 时统一转换为空流，写出器跳过当前图片并继续处理后续图片和行，原布局槽位保留。来源工厂或流读取抛出的异常仍沿写出链传播。写出器打开的流由写出器在读取结束或失败时关闭。现有 `of(InputStream)` 仍立即读取且不关闭调用方的流。`byte[]` 入口通过 `ByteArrayInputStream` 适配，构造时不复制传入的数组，导出完成前不要修改数组。图片来源不持有引用计数 `ByteBuf`。
 
 `getPictureType(input)` 使用 `openStream()` 返回的流识别类型，读取文件头后复位，不关闭流；消费者可继续读取完整图片，避免为类型识别额外打开来源。无参 `getPictureType()` 在已声明类型时直接返回枚举，未声明时会另行打开一个流、读取文件头并关闭，需要在允许阻塞的线程调用。类型识别结果不缓存。
 
@@ -110,17 +110,61 @@ ImageValue fromList = ImageValue.of(images);
 
 XLS/XLSX 图片读取只基于原有遍历范围内实际存在的单元格，按图片左上角 anchor 匹配该单元格的行列坐标；同一单元格的多图保持 drawing 中的顺序。普通值和图片值统一使用 `PoiCell` 包装实际 POI Cell；图片通过现有四参数构造传入 `ImageValue`，`getType()` 根据该值返回 `IMAGE`，`cell.value()` 返回的 `Optional<Object>` 中保存 `ImageValue`。普通值仍使用原有三参数构造及类型转换，行列数量沿用原来的物理计数语义。读取器不根据图片扩大范围或补建虚拟行、单元格。一个单元格同时有文字和图片时返回包含图片的 `ImageValue`。写出入口仍只支持 XLSX。
 
+对本地 XLSX 文件，使用 `ReaderSpec.readFile(ExcelFile, ...)` 可在扫描时只记录图片对应的媒体条目名和类型。
+`PoiExcelReader` 以只读方式打开工作簿。工作簿关闭后，仍可通过 `ImageData.openStream()` 反复获取同一张图片的独立输入流。
+`ExcelFile` 在首次打开图片时创建一个共享的 `ZipSecureFile`，不为每一张图片重新扫描 ZIP 目录。
+普通 `InputStream` 入口和 XLS 图片仍使用独立于来源的字节快照。
+
+例如，`saveRow` 返回的 Publisher 应包含该行所有异步图片处理。如果还要生成结果文件，也要在同一个资源作用域内完成写出。
+
+```java
+Flux
+    .usingWhen(
+        Mono.fromSupplier(() -> new ExcelFile(path.toFile())),
+        file -> ReactorExcel
+            .<Map<String, Object>>xlsxReader(HashMap::new)
+            .justReadByHeader()
+            .wrapper(ReactorExcel.mapWrapper())
+            .readFile(file)
+            .concatMap(this::saveRow, 1),
+        file -> Mono
+            .fromRunnable(() -> StreamUtils.safeClose(file))
+            .subscribeOn(Schedulers.boundedElastic())
+    )
+    .subscribeOn(Schedulers.boundedElastic());
+```
+
+每个图片流由使用它的代码负责关闭。调用方须保留原文件且不修改内容，直至消费结束、出错或取消。
+`ExcelFile.close()` 释放媒体归档，之后无法重新打开图片。源文件仍由调用方管理和删除。
+
 CSV 无法嵌入图片，OutputStream 和 ByteBuf 两条路径遇到 IMAGE 数据单元格均返回 `UnsupportedOperationException`，不会隐式转换为文本。
 
 `ImageLayoutOption` 实现 `CellOption`，负责图片绘制和布局。`PoiExcelWriter.handleWriteOption` 先按原有顺序执行普通选项，再按单元格/列、全局、默认的优先级选择一个图片配置并执行一次，避免全局和列配置重复添加图片。
 
-图片来源通过 `openStream()` 传递给写出适配层。当前 `ImageLayoutOption` 在现有 POI 阻塞调度线程中按图片顺序打开、读取并关闭流，仅在适配处将当前图片物化为字节；类型识别通过该数组的 `ByteArrayInputStream` 完成，不额外打开来源，尺寸识别和 POI 嵌入共用同一份数组，不预加载整个单元格的图片。读取失败沿原写出链传播。后续可仅调整该适配处，调用方继续使用输入流契约。
+`ImageLayoutOption` 在 POI 阻塞调度线程中按顺序处理图片，每张图片只打开一次来源流。空流跳过并保留原布局位置，
+未指定类型时从同一条流识别文件头并复位。对于 `SXSSFWorkbook` 和 `XSSFWorkbook`，使用底层
+`XSSFWorkbook.addPicture(InputStream, int)` 分块写入，再从已写入的媒体条目读取尺寸，无需再次下载图片。
+其他 `Workbook` 实现沿用单张图片的字节数组和 `Workbook.addPicture(byte[], int)`。读取失败沿原写出链传播。
 
 POI 适配处仍同步读取图片，导出取消时需等待正在执行的读取返回，再完成该流和工作簿的关闭；输入流工厂不提供强制中断任意来源的能力，网络来源应配置读取超时。
 
 读取时跳过没有内嵌数据的外链图片，继续读取普通单元格及其他内嵌图片。写出时按 sheet 和行号记录图片行所需的最大高度，在每次写入该行的单元格并执行样式后恢复高度下限，支持固定图片与数据行混写及重新访问已有行；只保存行号和高度，不持有历史 `Row` 对象。行高在 SXSSF 刷出前随单元格写入完成，不依赖工作簿结束后的统一回写。
 
 代码入口为 `ImageData`、`ImageValue`、`CellDataType`、`poi/PoiExcelWriter`、`poi/PoiExcelReader`、`poi/options/ImageLayoutOption` 和 `csv/` 下两条写出路径。上层业务地址及文件保存由 `jetlinks-components/io-component` 的 `ImageExcelValueResolver` 适配。SXSSF 的行窗口不会限制工作簿中的图片资源总量；大量原图导出时，应在上游按业务需要准备缩略图。
+
+### XLSX 输出内存
+
+POI 5.5.1 新建的 `XSSFWorkbook` 会在关闭时将包再次写入内部字节数组。即使图片已经存到临时文件，
+这一步仍可能耗尽堆内存。调用方启用 `ZipPackage.setUseTempFilePackageParts(true)` 后，
+`poi/PoiExcelWriter.createWorkBook()` 会在每次导出时生成不含工作表的空白 XLSX，
+从该输入流重新打开 `XSSFWorkbook` 并交给 `SXSSFWorkbook`。这样关闭时无需再把含图片的包写入内存。
+
+流式写入省去写出器为单张图片创建的完整字节数组。图片写入后由 POI 保管，默认存放在堆内存中，
+占用随图片总量增长。多图导出建议开启 `ZipPackage.setUseTempFilePackageParts(true)`，让 POI 将新建的
+媒体条目存到临时文件，并为临时文件预留磁盘空间。绘图对象和读取缓冲仍占用堆内存。
+
+这个开关作用于整个 JVM，由调用方管理。开启时普通 XLSX 也会多一次空模板读写，关闭时仍直接创建
+`SXSSFWorkbook`。行窗口、写出与清理流程保持不变。下游应分块消费或写入文件，避免在内存中收集完整输出。
 
 ### 图片验证
 
@@ -132,13 +176,39 @@ POI 适配处仍同步读取图片，导出取消时需等待正在执行的读�
 
 `PoiImageWriterTest.shouldWriteResourceImagesToFileWithTextHeaders` 将资源图片写入 `target/images.xlsx`，再打开文件校验图片原始字节、坐标、比例和单元格边界。该文件在测试结束后保留，可直接打开查看，执行 Maven clean 时清理。`PoiImageReaderTest` 直接读取资源 XLSX，并将多 sheet 导出到临时文件后通过 `readToMap` 校验往返结果；XLS 覆盖使用同一组图片构造实际单元格。
 
-外链图片与普通值、内嵌图片混合读取，以及固定图片与数据行混写、同一行多图片高度取最大值和跨 sheet 行高隔离，已补充到上述两个测试类；这些新增用例尚未执行 Java 编译和测试。相关变更沿用 [PR #20](https://github.com/hs-web/reactor-excel/pull/20)。
+`PoiImageReaderTest.shouldReopenFileImagesAfterScanUntilFileIsClosed` 在扫描结束后依次读取 PNG、JPEG 和同一张 PNG，
+比对原始字节，检查关闭归档后不能再打开图片且原文件仍存在。已用 POI 5.2.3 和 5.4.1 独立验证
+`fixed-cells.xlsx` 的三个媒体条目均可在工作簿关闭后重读两次，字节与样例一致。
 
-单元测试还覆盖 `ImageValue` 列表快照、枚举类型、字节和输入流、默认布局、全局配置、列配置覆盖与单次绘制、普通样式执行顺序、文本表头、SXSSF 行窗口、列宽上限、原有物理计数、字符串输入拒绝、CSV 拒绝和失败资源清理。静态差异检查以及资源文件的图片原始字节、顺序、坐标、物理单元格和渲染检查已通过；尚未执行 Java 编译和测试，Java 导出结果在 Excel/WPS 中的实际显示也待验证。既有图片测试通过 `ImageTestSupport.readBytes` 打开并关闭 `openStream()`，保留原有字节断言，不再依赖已移除的 `getBytes()`。输入流工厂的延迟与重复打开、文件头复位及异常关闭行为尚未经过运行验证。按工作区约束由使用者在同一 shell 中切换 JDK 后执行：
+外链图片与普通值、内嵌图片混合读取，以及固定图片与数据行混写、同一行多图片高度取最大值和跨 sheet 行高隔离，已补充到上述两个测试类。相关变更沿用 [PR #20](https://github.com/hs-web/reactor-excel/pull/20)。
+
+其他单测覆盖 `ImageValue` 列表快照、图片类型、字节和输入流、布局选项优先级、文本表头、SXSSF 行窗口、
+列宽上限、物理单元格计数、非法字符串、CSV 拒绝图片和异常资源清理。
+`ImageTestSupport.readBytes` 通过 `openStream()` 读取并关闭图片流，保留原始字节断言。
+
+调整工作簿创建方式前，`PoiImageReaderTest` 和 `PoiExcelWriterTest` 已在 POI 5.5.1 下通过。
+调整后已独立对照普通表格、多工作表、样式、公式、合并单元格、下拉校验和图片输出，模拟失败和取消后未发现残留的 POI 临时文件。
+在 POI 5.5.1 下分别开启和关闭临时文件，独立验证了 SXSSF、XSSF 的流式写入和 HSSF 的字节数组写入。
+三种工作簿均保留 PNG 和 JPEG 的原始字节、顺序和中间空图的槽位，每个来源流只打开和关闭一次。
+开启临时文件后，模拟来源读取中断和图片头损坏，关闭 SXSSF 工作簿后均未发现残留的 POI 临时文件。
+当前源码仍需编译并运行 `PoiImageWriterTest`、`PoiExcelWriterTest` 和 `PoiImageReaderTest`。
+安装后在下游运行 `ImageExcelValueResolverTest` 验证图片下载取消和结果回写。Excel/WPS 中的显示效果需另行检查。
 
 ```bash
-zsh -lic 'java21; cd /Volumes/sn750/code/reactor-excel; ./mvnw test'
+zsh -lic 'java21 && cd /Volumes/sn750/code/reactor-excel && mvn install'
 ```
+
+`PoiImageExportStress` 是单独运行的限堆压测，默认 `mvn test` 不执行。方法保留 `@Disabled`，
+手动验证前先移除该注解。在 IDEA 中单独运行该类时设置 VM 选项 `-Xmx160m`。
+在仓库根目录也可用下面的命令为测试进程指定堆大小，同时将 Maven 自身的堆上限设为 512 MiB。
+
+```bash
+zsh -lic 'java21 && JAVA_TOOL_OPTIONS=-Xmx160m MAVEN_OPTS=-Xmx512m mvn -Dtest=PoiImageExportStress test'
+```
+
+压测重复使用一张随机像素 PNG，每行 5 张，共 200 行。文件关闭后，检查输出大小超过测试进程的最大堆，
+并逐个读取 ZIP 中的 1,000 个媒体条目，比对原图字节。相同规模的独立实验在 160 MiB 堆下生成约 188 MiB
+的 XLSX，所有图片字节一致。仓库中的压测仍待执行。
 
 ## 响应式导出
 

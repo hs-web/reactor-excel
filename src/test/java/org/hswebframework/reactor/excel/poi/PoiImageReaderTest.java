@@ -13,6 +13,7 @@ import org.apache.poi.xssf.usermodel.XSSFRelation;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.hswebframework.reactor.excel.BoundedCell;
 import org.hswebframework.reactor.excel.CellDataType;
+import org.hswebframework.reactor.excel.ExcelFile;
 import org.hswebframework.reactor.excel.ExcelHeader;
 import org.hswebframework.reactor.excel.ImageData;
 import org.hswebframework.reactor.excel.ImageTestSupport;
@@ -38,6 +39,41 @@ import java.util.stream.Collectors;
 import static org.junit.jupiter.api.Assertions.*;
 
 class PoiImageReaderTest {
+
+    @Test
+    void shouldReopenFileImagesAfterScanUntilFileIsClosed(@TempDir Path directory) throws IOException {
+        Path path = directory.resolve("pictures.xlsx");
+        Files.write(path, ImageTestSupport.resource("/images/fixed-cells.xlsx"));
+        byte[] png = ImageTestSupport.resource("/images/wide.png");
+        byte[] jpeg = ImageTestSupport.resource("/images/tall.jpg");
+        ImageData first;
+        try (ExcelFile file = new ExcelFile(path.toFile())) {
+            List<Map<String, Object>> rows = ReactorExcel
+                .<Map<String, Object>>xlsxReader(HashMap::new)
+                .justReadByHeader()
+                .wrapper(ReactorExcel.mapWrapper())
+                .readFile(file)
+                .collectList()
+                .block(Duration.ofSeconds(10));
+
+            assertEquals(2, rows.size());
+            ImageValue pictures = (ImageValue) rows
+                .get(1)
+                .get("Pictures");
+            List<ImageData> images = pictures.getImages();
+            assertEquals(2, images.size());
+            first = images.get(0);
+            ImageData second = images.get(1);
+            assertEquals(PictureType.PNG, first.getPictureType());
+            assertEquals(PictureType.JPEG, second.getPictureType());
+            assertArrayEquals(png, ImageTestSupport.readBytes(first));
+            assertArrayEquals(jpeg, ImageTestSupport.readBytes(second));
+            assertArrayEquals(png, ImageTestSupport.readBytes(first));
+        }
+        // A byte-array snapshot would still be readable here.
+        assertThrows(IOException.class, first::openStream);
+        assertTrue(Files.exists(path));
+    }
 
     @Test
     void shouldReadSingleAndMultipleImagesFromFixedCellsInXlsAndXlsx() throws IOException {
