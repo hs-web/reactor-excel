@@ -7,6 +7,7 @@ import org.apache.commons.csv.CSVFormat;
 import org.hswebframework.reactor.excel.CellDataType;
 import org.hswebframework.reactor.excel.ReactorExcel;
 import org.hswebframework.reactor.excel.WritableCell;
+import org.hswebframework.reactor.excel.ExcelHeader;
 import org.hswebframework.reactor.excel.utils.StreamUtils;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Flux;
@@ -200,6 +201,45 @@ class CsvWriterTest {
             .block();
 
         assertEquals("\ufeffName\r\nvalue\r\n", new String(bytes, StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void bothWritePathsShouldRejectImageCellsWithoutReadingTheirValues() {
+        AtomicLong reads = new AtomicLong();
+        WritableCell image = new org.hswebframework.reactor.excel.converter.SimpleWritableCell(
+            CellDataType.IMAGE, null, 0, 0, true, 0) {
+            @Override
+            public java.util.Optional<Object> value() {
+                reads.incrementAndGet();
+                throw new AssertionError("CSV must reject images before converting or downloading them");
+            }
+        };
+        CsvWriter writer = new CsvWriter();
+        StepVerifier
+            .create(writer.write(Flux.just(image), new ByteArrayOutputStream()))
+            .expectError(UnsupportedOperationException.class)
+            .verify();
+        StepVerifier
+            .create(writer.write(Flux.just(image), UnpooledByteBufAllocator.DEFAULT, 64))
+            .thenConsumeWhile(buffer -> {
+                io.netty.util.ReferenceCountUtil.safeRelease(buffer);
+                return true;
+            })
+            .expectError(UnsupportedOperationException.class)
+            .verify();
+        assertEquals(0, reads.get());
+    }
+
+    @Test
+    void imageColumnHeaderShouldRemainTextInCsv() {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        ReactorExcel
+            .writeFor("csv")
+            .justWrite()
+            .sheet(sheet -> sheet.header(new ExcelHeader("pictures", "Pictures", CellDataType.IMAGE)))
+            .write(output)
+            .block();
+        assertTrue(new String(output.toByteArray(), Charset.defaultCharset()).contains("Pictures"));
     }
 
     private static WritableCell cell(int column, String value, boolean endOfRow) {

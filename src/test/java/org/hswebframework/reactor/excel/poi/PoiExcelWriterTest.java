@@ -3,6 +3,7 @@ package org.hswebframework.reactor.excel.poi;
 import lombok.SneakyThrows;
 import io.netty.buffer.UnpooledByteBufAllocator;
 import io.netty.util.ReferenceCountUtil;
+import org.apache.poi.openxml4j.opc.ZipPackage;
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.Workbook;
 import org.apache.poi.ss.usermodel.WorkbookFactory;
@@ -55,6 +56,7 @@ class PoiExcelWriterTest {
 
     @BeforeAll
     static void installBlockHound() {
+        ZipPackage.setUseTempFilePackageParts(true);
         BlockHoundTestSupport.install();
     }
 

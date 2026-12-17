@@ -7,6 +7,7 @@ import org.apache.poi.ss.usermodel.*;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.hswebframework.reactor.excel.CellDataType;
 import org.hswebframework.reactor.excel.BoundedCell;
+import org.hswebframework.reactor.excel.ImageValue;
 import reactor.util.function.Tuple2;
 import reactor.util.function.Tuples;
 
@@ -201,6 +202,9 @@ class PoiCell implements BoundedCell {
 
     @Override
     public CellDataType getType() {
+        if (value instanceof ImageValue) {
+            return CellDataType.IMAGE;
+        }
         if (cell == null) {
             return CellDataType.AUTO;
         }

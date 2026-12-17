@@ -1,14 +1,18 @@
 package org.hswebframework.reactor.excel.poi;
 
 import lombok.SneakyThrows;
+import lombok.extern.slf4j.Slf4j;
+import org.apache.poi.openxml4j.opc.ZipPackage;
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.Workbook;
 import org.apache.poi.xssf.streaming.SXSSFWorkbook;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.hswebframework.reactor.excel.*;
 import org.hswebframework.reactor.excel.context.Context;
 import org.hswebframework.reactor.excel.poi.options.CellOption;
+import org.hswebframework.reactor.excel.poi.options.ImageLayoutOption;
 import org.hswebframework.reactor.excel.poi.options.RowOption;
 import org.hswebframework.reactor.excel.poi.options.SheetOption;
 import org.hswebframework.reactor.excel.poi.options.WorkbookOption;
@@ -21,12 +25,16 @@ import reactor.core.publisher.MonoSink;
 import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.OutputStream;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.Date;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -39,6 +47,7 @@ import java.util.concurrent.locks.ReentrantLock;
  * XLSX bytes are available only after the workbook has been built, so byte demand does not provide
  * cell-level backpressure.</p>
  */
+@Slf4j
 public class PoiExcelWriter implements ExcelWriter {
 
     @Override
@@ -46,8 +55,19 @@ public class PoiExcelWriter implements ExcelWriter {
         return new String[]{ExcelWriter.FORMAT_XLSX};
     }
 
+    @SneakyThrows
     protected Workbook createWorkBook() {
-        return new SXSSFWorkbook();
+        if (!ZipPackage.useTempFilePackageParts()) {
+            return new SXSSFWorkbook();
+        }
+
+        // A new XSSFWorkbook saves its package to an internal byte array on close.
+        // Reopen an empty workbook so that close won't serialize all the images again.
+        ByteArrayOutputStream template = new ByteArrayOutputStream();
+        try (XSSFWorkbook empty = new XSSFWorkbook()) {
+            empty.write(template);
+        }
+        return new SXSSFWorkbook(new XSSFWorkbook(new ByteArrayInputStream(template.toByteArray())));
     }
 
     /**
@@ -106,15 +126,24 @@ public class PoiExcelWriter implements ExcelWriter {
     }
 
     private void handleWriteOption(Cell poiCell, WritableCell cell, Context context, Options... options) {
+        ImageLayoutOption imageOption = ImageLayoutOption.DEFAULT;
         for (Options opts : options) {
-            opts.handleOptions(CellOption.class, opt -> opt.cell(poiCell, cell, context));
+            for (CellOption option : opts.getOptions(CellOption.class)) {
+                if (option instanceof ImageLayoutOption) {
+                    imageOption = (ImageLayoutOption) option;
+                } else {
+                    option.cell(poiCell, cell, context);
+                }
+            }
         }
+        // Select one layout and draw after styles so global and cell options do not duplicate pictures.
+        imageOption.cell(poiCell, cell, context);
     }
 
-    private void writeCell(Workbook workbook,
-                           Context context,
-                           Options opts,
-                           WritableCell cell) {
+    private Row writeCell(Workbook workbook,
+                          Context context,
+                          Options opts,
+                          WritableCell cell) {
         Sheet sheet;
         Options cellOpts = cell.options();
         try {
@@ -135,6 +164,7 @@ public class PoiExcelWriter implements ExcelWriter {
         }
         wrapCell(poiCell, cell);
         handleWriteOption(poiCell, cell, context, opts, cellOpts);
+        return row;
     }
 
     static Comparator<WritableCell> comparator = Comparator
@@ -151,8 +181,14 @@ public class PoiExcelWriter implements ExcelWriter {
             acquireWriteResource(outputStream, scheduler, options),
             resource -> resource.write(dataStream),
             PoiWriteResource::closeAsync,
-            (resource, error) -> resource.closeAsync(),
-            PoiWriteResource::closeAsync
+            (resource, error) -> {
+                log.error("Excel writing failed, cleaning up workbook", error);
+                return resource.closeAsync();
+            },
+            resource -> {
+                log.warn("Excel writing cancelled, cleaning up workbook");
+                return resource.closeAsync();
+            }
         );
     }
 
@@ -262,6 +298,8 @@ public class PoiExcelWriter implements ExcelWriter {
 
         private boolean closed;
 
+        private final Map<Integer, Map<Integer, Float>> imageRowHeights = new HashMap<>();
+
         private PoiWriteResource(Workbook workbook,
                                  OutputStream outputStream,
                                  Context context,
@@ -291,7 +329,17 @@ public class PoiExcelWriter implements ExcelWriter {
                 if (closed) {
                     throw new IllegalStateException("POI writer is closed");
                 }
-                PoiExcelWriter.this.writeCell(workbook, context, options, cell);
+                Row row = PoiExcelWriter.this.writeCell(workbook, context, options, cell);
+                Map<Integer, Float> rowHeights = imageRowHeights
+                    .computeIfAbsent(cell.getSheetIndex(), ignored -> new HashMap<>());
+                if (cell.getType() == CellDataType.IMAGE) {
+                    rowHeights.merge(row.getRowNum(), row.getHeightInPoints(), Math::max);
+                }
+                Float imageRowHeight = rowHeights.get(row.getRowNum());
+                if (imageRowHeight != null) {
+                    // Fixed cells and data rows may revisit this row after other rows were written.
+                    row.setHeightInPoints(Math.max(row.getHeightInPoints(), imageRowHeight));
+                }
             } finally {
                 lifecycleLock.unlock();
             }
@@ -343,7 +391,10 @@ public class PoiExcelWriter implements ExcelWriter {
     }
 
     protected void wrapCell(Cell poiCell, WritableCell cell) {
-
+        if (cell.getType() == CellDataType.IMAGE) {
+            poiCell.setBlank();
+            return;
+        }
         Object val = cell.value().orElse(null);
         if (val == null) {
             poiCell.setBlank();

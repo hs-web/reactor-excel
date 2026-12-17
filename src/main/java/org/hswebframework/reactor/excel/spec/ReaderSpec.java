@@ -3,6 +3,7 @@ package org.hswebframework.reactor.excel.spec;
 
 import org.hswebframework.reactor.excel.BoundedCell;
 import org.hswebframework.reactor.excel.Cell;
+import org.hswebframework.reactor.excel.ExcelFile;
 import org.hswebframework.reactor.excel.ExcelOption;
 import org.hswebframework.reactor.excel.spi.ExcelReader;
 import org.hswebframework.reactor.excel.utils.StreamUtils;
@@ -55,6 +56,14 @@ public interface ReaderSpec<T> {
      */
     Flux<T> read(InputStream stream,
                  ExcelOption... options);
+
+    /**
+     * Read a local workbook on a blocking thread. The caller must close the file handle
+     * after consuming the rows and any deferred images, including on error or cancellation.
+     */
+    default Flux<T> readFile(ExcelFile file, ExcelOption... options) {
+        return file.readStream(input -> read(input, options));
+    }
 
     /**
      * 从输入流中读取数据,并按描述解析.此操作在读取完毕后自动关闭流
